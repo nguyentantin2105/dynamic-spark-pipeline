@@ -1,0 +1,33 @@
+# Pipeline: Payment Events with Risk Level
+enabled: true
+
+source:
+  topic: raw.payment.events
+  format: json
+  starting_offsets: latest
+
+processors:
+  - type: parse_json
+    config:
+      schema: "txn_id STRING, merchant_id STRING, amount DOUBLE, currency STRING, ts LONG"
+  - type: sql_transform
+    config:
+      query: >
+        SELECT *,
+          CASE
+            WHEN amount > 10000 THEN 'high'
+            WHEN amount > 1000 THEN 'medium'
+            ELSE 'low'
+          END AS risk_level
+        FROM __input__
+  - type: add_fields
+    config:
+      fields:
+        processed_at: "current_timestamp()"
+
+sink:
+  topic: enriched.payment.events
+  format: json
+
+options:
+  trigger_interval: "30 seconds"

@@ -1,0 +1,116 @@
+# ============================================================
+# Dynamic Spark Pipeline Configuration
+# ============================================================
+# Mỗi entry trong `pipelines` sẽ tự động tạo 1 Structured
+# Streaming query: Kafka source → processors → Kafka sink.
+#
+# Thêm/sửa/xoá entry rồi save → app tự apply thay đổi.
+# ============================================================
+
+global:
+  kafka_bootstrap_servers: "redpanda:9092"
+  checkpoint_base_dir: "/tmp/checkpoints"
+  # Polling interval to check config changes (seconds)
+  config_poll_interval: 30
+
+pipelines:
+  # ── Pipeline 1: User Activity Enrichment ──────────────────
+  - name: user-activity-enriched
+    enabled: true
+    source:
+      topic: raw.user.activity
+      format: json
+      # Kafka consumer options
+      starting_offsets: latest
+      max_offsets_per_trigger: 10000
+    processors:
+      - type: parse_json
+        config:
+          schema: "user_id STRING, action STRING, timestamp LONG, metadata STRING"
+      - type: add_fields
+        config:
+          fields:
+            processed_at: "current_timestamp()"
+            source_system: "'user-service'"
+      - type: filter
+        config:
+          condition: "action != 'heartbeat'"
+    sink:
+      topic: enriched.user.activity
+      format: json
+      # Optional output mode: append (default), update, complete
+      output_mode: append
+    options:
+      trigger_interval: "10 seconds"
+      num_partitions: 6
+
+  # ── Pipeline 2: Payment Events with Lookup ────────────────
+  - name: payment-events
+    enabled: true
+    source:
+      topic: raw.payment.events
+      format: json
+      starting_offsets: latest
+    processors:
+      - type: parse_json
+        config:
+          schema: "txn_id STRING, merchant_id STRING, amount DOUBLE, currency STRING, ts LONG"
+      - type: sql_transform
+        config:
+          query: >
+            SELECT *,
+              CASE
+                WHEN amount > 10000 THEN 'high'
+                WHEN amount > 1000 THEN 'medium'
+                ELSE 'low'
+              END AS risk_level
+            FROM __input__
+      - type: add_fields
+        config:
+          fields:
+            processed_at: "current_timestamp()"
+    sink:
+      topic: enriched.payment.events
+      format: json
+    options:
+      trigger_interval: "30 seconds"
+
+  # ── Pipeline 3: Clickstream Sessionization ────────────────
+  - name: clickstream-sessions
+    enabled: true
+    source:
+      topic: raw.clickstream
+      format: json
+      starting_offsets: latest
+      max_offsets_per_trigger: 50000
+    processors:
+      - type: parse_json
+        config:
+          schema: "session_id STRING, user_id STRING, url STRING, event_type STRING, ts LONG"
+      - type: filter
+        config:
+          condition: "event_type IN ('page_view', 'click', 'conversion')"
+      - type: add_fields
+        config:
+          fields:
+            event_date: "from_unixtime(ts / 1000, 'yyyy-MM-dd')"
+            hour: "hour(from_unixtime(ts / 1000))"
+    sink:
+      topic: enriched.clickstream
+      format: json
+    options:
+      trigger_interval: "15 seconds"
+
+  # ── Pipeline 4 (disabled) ─────────────────────────────────
+  - name: inventory-updates
+    enabled: false
+    source:
+      topic: raw.inventory
+      format: json
+    processors:
+      - type: parse_json
+        config:
+          schema: "sku STRING, warehouse STRING, qty INT, updated_at LONG"
+    sink:
+      topic: enriched.inventory
+      format: json

@@ -1,0 +1,53 @@
+# Pipeline: Nginx access log parsing (combined log format)
+# $remote_addr - $remote_user [$time_local] "$request" $status $bytes "$referer" "$ua"
+enabled: true
+
+source:
+  topic: raw.nginx.access
+  format: text
+  starting_offsets: latest
+  max_offsets_per_trigger: 50000
+
+processors:
+  # 1) Regex parse — named groups thành cột riêng. on_error=keep để giữ
+  #    dòng lỗi với _parse_error='no_match' (route DLQ ở bước sau nếu cần).
+  - type: parse_regex
+    config:
+      # Java regex named groups: chỉ [a-zA-Z][a-zA-Z0-9]* — KHÔNG underscore.
+      pattern: >-
+        ^(?<remoteAddr>\S+) \S+ (?<remoteUser>\S+) \[(?<timeLocal>[^\]]+)\]
+        "(?<method>\S+) (?<path>\S+) (?<protocol>\S+)"
+        (?<status>\d{3}) (?<bytesSent>\d+|-)
+        "(?<referer>[^"]*)" "(?<userAgent>[^"]*)"
+      on_error: keep
+      keep_raw: true
+
+  # 2) Type coercion + parse timestamp Apache style.
+  - type: add_fields
+    config:
+      fields:
+        status_code: "try_cast(status AS INT)"
+        bytes:       "try_cast(nullif(bytesSent, '-') AS LONG)"
+        request_ts:  "to_timestamp(timeLocal, 'dd/MMM/yyyy:HH:mm:ss Z')"
+        is_error:    "try_cast(status AS INT) >= 400"
+
+  # 3) Bỏ cột text gốc sau khi đã cast. Giữ _raw + _parse_error để debug.
+  - type: drop_columns
+    config:
+      columns: [status, bytesSent, timeLocal]
+
+  # 4) Tách 2 luồng bằng filter — pipeline này chỉ giữ dòng parse OK,
+  #    không phải healthcheck. Tạo pipeline thứ 2 với filter ngược lại
+  #    nếu muốn route _parse_error sang topic DLQ.
+  - type: filter
+    config:
+      condition: "_parse_error IS NULL AND path NOT IN ('/healthz', '/ping')"
+
+sink:
+  topic: parsed.nginx.access
+  format: json
+  output_mode: append
+
+options:
+  trigger_interval: "5 seconds"
+  num_partitions: 12

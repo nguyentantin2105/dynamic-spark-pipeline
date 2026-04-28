@@ -1,0 +1,118 @@
+services:
+  # ── Redpanda (Kafka-API compatible, single binary) ────────
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:9094
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:9094
+      - --rpc-addr redpanda:33145
+      - --advertise-rpc-addr redpanda:33145
+      - --mode dev-container
+      - --smp 1
+      - --default-log-level=warn
+    ports:
+      - "9094:9094"   # external Kafka listener (host access)
+      - "9644:9644"   # admin API
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health", "--exit-when-healthy"]
+      interval: 10s
+      retries: 10
+
+  # ── Redpanda Console (UI) ────────────────────────────────
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:v2.7.2
+    ports:
+      - "8082:8080"
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  # ── Spark Master ────────────────────────────────────────
+  spark-master:
+    image: apache/spark:3.5.1
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    ports:
+      - "8081:8080"   # Spark UI
+      - "7077:7077"
+    volumes:
+      - ./src:/app/src:ro
+      - ./config:/app/config
+      - checkpoint_data:/tmp/checkpoints
+
+  # ── Spark Worker ────────────────────────────────────────
+  spark-worker:
+    image: apache/spark:3.5.1
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    environment:
+      SPARK_WORKER_CORES: "4"
+      SPARK_WORKER_MEMORY: "2g"
+    depends_on:
+      - spark-master
+    volumes:
+      - checkpoint_data:/tmp/checkpoints
+
+  # ── Pipeline App ────────────────────────────────────────
+  pipeline-app:
+    image: apache/spark:3.5.1
+    user: root
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+        pip install --quiet pyyaml
+        /opt/spark/bin/spark-submit \
+          --master spark://spark-master:7077 \
+          --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1 \
+          --conf spark.driver.extraJavaOptions=-Divy.cache.dir=/tmp/.ivy2 \
+          --conf spark.jars.ivy=/tmp/.ivy2 \
+          /app/src/main.py --config /app/config
+    environment:
+      PYTHONPATH: /app
+      HOME: /tmp
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      spark-master:
+        condition: service_started
+    volumes:
+      - ./src:/app/src:ro
+      - ./config:/app/config
+      - checkpoint_data:/tmp/checkpoints
+
+  # ── Test data producer ──────────────────────────────────
+  # Dùng rpk của Redpanda để bắn sample JSON vào raw.* topics.
+  test-producer:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    entrypoint: >
+      bash -c "
+        echo 'Waiting for Redpanda...' && sleep 5 &&
+        echo 'Producing test messages...' &&
+        for i in $$(seq 1 100); do
+          echo \"{\\\"user_id\\\": \\\"user_$$i\\\", \\\"action\\\": \\\"click\\\", \\\"timestamp\\\": $$(date +%s)000, \\\"metadata\\\": \\\"test\\\"}\" |
+            rpk topic produce raw.user.activity --brokers redpanda:9092
+          echo \"{\\\"txn_id\\\": \\\"txn_$$i\\\", \\\"merchant_id\\\": \\\"m_$$((i % 10))\\\", \\\"amount\\\": $$((RANDOM % 20000)), \\\"currency\\\": \\\"VND\\\", \\\"ts\\\": $$(date +%s)000}\" |
+            rpk topic produce raw.payment.events --brokers redpanda:9092
+          echo \"{\\\"session_id\\\": \\\"sess_$$i\\\", \\\"user_id\\\": \\\"user_$$((i % 20))\\\", \\\"url\\\": \\\"/page/$$i\\\", \\\"event_type\\\": \\\"page_view\\\", \\\"ts\\\": $$(date +%s)000}\" |
+            rpk topic produce raw.clickstream --brokers redpanda:9092
+        done &&
+        echo 'Done producing 100 messages per topic.'
+      "
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    profiles:
+      - test
+
+volumes:
+  redpanda_data:
+  checkpoint_data:

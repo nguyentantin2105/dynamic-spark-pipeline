@@ -1,0 +1,15 @@
+# Pipeline: Inventory Updates (disabled)
+enabled: false
+
+source:
+  topic: raw.inventory
+  format: json
+
+processors:
+  - type: parse_json
+    config:
+      schema: "sku STRING, warehouse STRING, qty INT, updated_at LONG"
+
+sink:
+  topic: enriched.inventory
+  format: json

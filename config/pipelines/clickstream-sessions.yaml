@@ -1,0 +1,28 @@
+# Pipeline: Clickstream Sessionization
+enabled: true
+
+source:
+  topic: raw.clickstream
+  format: json
+  starting_offsets: latest
+  max_offsets_per_trigger: 50000
+
+processors:
+  - type: parse_json
+    config:
+      schema: "session_id STRING, user_id STRING, url STRING, event_type STRING, ts LONG"
+  - type: filter
+    config:
+      condition: "event_type IN ('page_view', 'click', 'conversion')"
+  - type: add_fields
+    config:
+      fields:
+        event_date: "from_unixtime(ts / 1000, 'yyyy-MM-dd')"
+        hour: "hour(from_unixtime(ts / 1000))"
+
+sink:
+  topic: enriched.clickstream
+  format: json
+
+options:
+  trigger_interval: "15 seconds"

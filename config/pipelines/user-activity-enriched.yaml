@@ -1,0 +1,31 @@
+# Pipeline: User Activity Enrichment
+# Tên file = tên pipeline (convention). Có thể override bằng `name:`.
+enabled: true
+
+source:
+  topic: raw.user.activity
+  format: json
+  starting_offsets: latest
+  max_offsets_per_trigger: 10000
+
+processors:
+  - type: parse_json
+    config:
+      schema: "user_id STRING, action STRING, timestamp LONG, metadata STRING"
+  - type: add_fields
+    config:
+      fields:
+        processed_at: "current_timestamp()"
+        source_system: "'user-service'"
+  - type: filter
+    config:
+      condition: "action != 'heartbeat'"
+
+sink:
+  topic: enriched.user.activity
+  format: json
+  output_mode: append
+
+options:
+  trigger_interval: "10 seconds"
+  num_partitions: 6

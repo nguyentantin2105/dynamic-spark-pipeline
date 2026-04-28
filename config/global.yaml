@@ -1,0 +1,9 @@
+# ============================================================
+# Global config — áp dụng cho mọi pipeline.
+# ============================================================
+kafka_bootstrap_servers: "redpanda:9092"
+checkpoint_base_dir: "/tmp/checkpoints"
+
+# App reload mỗi config_poll_interval giây nếu thấy thư mục
+# config/pipelines/ có file thay đổi/thêm/xoá.
+config_poll_interval: 30
